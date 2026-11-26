@@ -8,6 +8,7 @@ def fast_kdf(monkeypatch):
     """Cheap Argon2 parameters so the test suite runs quickly."""
     monkeypatch.setattr(crypto, "DEFAULT_KDF", {"t": 1, "m": 8, "p": 1})
     monkeypatch.setattr(crypto, "MIN_KDF", {"t": 1, "m": 8, "p": 1})
+    monkeypatch.setattr(crypto, "AUTH_FAILURE_DELAY", 0)
 
 
 @pytest.fixture(autouse=True)

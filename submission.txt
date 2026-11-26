@@ -1,0 +1,126 @@
+ICS0022 Secure Programming - Final project submission
+=====================================================
+
+Student    : Kuzey Arda Bulut (252731IVSB)
+Project    : Project 1 - Secure File Encryption and Management System
+Tool       : securefm (`sfm`), Python 3.11+ command-line tool for Linux/macOS
+Repository : https://github.com/kuzeyardabulut/ICS0022  (branch: main)
+Lecturer   : Ali Ghasempour
+
+
+1. Repository contents (https://github.com/kuzeyardabulut/ICS0022, branch main)
+-------------------------------------------------------------------------------
+Code, report and documentation are in the GitHub repository above; clone it
+with: git clone https://github.com/kuzeyardabulut/ICS0022.git securefm
+
+sfm/                   source code of the tool
+  cli.py                command-line interface, input validation, error handling
+  keystore.py           master key wrapped with Argon2id + AES-256-GCM (authentication)
+  fileformat.py         .sfm file format, streaming chunked AES-256-GCM
+  fileio.py             safe file handling, per-user access control, secure deletion
+  crypto.py             all crypto calls, SecureBuffer (mlock + zeroing)
+  audit.py              structured JSON audit logging without secrets
+tests/                  92 pytest unit and integration tests
+scripts/e2e_demo.py     end-to-end run through a real terminal (also the live demo)
+scripts/make_test_results.py   regenerates docs/TEST_RESULTS.md
+docs/report.pdf         final report (also report.docx): Introduction, Implementation,
+                        Security Analysis, Conclusion
+docs/USER_MANUAL.md     user manual: installation, every command, errors, limits
+docs/TEST_RESULTS.md    test cases, requirement traceability, test/tool output
+docs/architecture.png   architecture diagram (components, data flow, keys, trust boundaries)
+README.md               scope, commands, build/run instructions, security features
+progress_note.txt       Checkpoint 3 progress note
+
+
+2. Build and run
+----------------
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -e ".[dev]"
+
+    sfm init                          # create keystore, set master password
+    echo "hello" > note.txt
+    sfm encrypt note.txt --shred      # -> note.txt.sfm, original securely deleted
+    sfm decrypt note.txt.sfm -o note-copy.txt
+    sfm delete note-copy.txt          # secure delete
+
+Other commands: sfm verify FILE.sfm, sfm info FILE.sfm, sfm passwd,
+sfm --keystore PATH ...   Full reference: docs/USER_MANUAL.md
+
+
+3. Requirements and where they are implemented
+----------------------------------------------
+Encryption / decryption   AES-256-GCM, random 256-bit key per file, authenticated
+                          64 KiB chunks (detects modification, truncation,
+                          reordering, appended data)            report 3.2-3.4
+Secure deletion           overwrite (1-7 passes) + fsync, truncate, rename,
+                          unlink; refuses symlinks, hard links, others' files
+                                                                report 3.8
+Authentication            Argon2id (t=3, 64 MiB, p=4) with random 128-bit salt;
+                          password never stored; verified on every command;
+                          1 s delay after a failure             report 3.2
+Secure memory             keys in bytearrays inside SecureBuffer (mlock,
+                          zeroed on exit and on error); core dumps disabled
+                                                                report 3.5
+Input validation          paths: empty, NUL, control/bidi chars, length, '.'/'..';
+                          passwords: length, control chars, strength; no shell
+                          is ever invoked (no command injection)   report 3.6
+Access control            O_NOFOLLOW + fstat on the descriptor: regular file
+                          owned by the running user; outputs 0600 report 3.7
+Logging                   JSON lines: timestamp, event, outcome, session id,
+                          user/uid, source address; allow-listed fields, no
+                          secrets, injection-safe, log 0600     report 3.9
+Error handling            generic messages, no stack traces    report 3.10
+
+
+4. Testing and results (docs/TEST_RESULTS.md)
+---------------------------------------------
+- pytest: 92 passed (encryption correctness, tampering, secure deletion,
+  authentication failures, input-validation edge cases, access control,
+  secure memory, logging).
+- End-to-end demo in a real pseudo-terminal with production Argon2 settings:
+  all steps as expected.
+- Mutation check: 9 security controls disabled one at a time; every mutation
+  was detected by the test suite.
+- bandit: no issues.  pip-audit: no known vulnerabilities.
+
+Reproduce:
+    pytest -q
+    python scripts/e2e_demo.py
+    python scripts/make_test_results.py
+
+
+5. Final changes after Checkpoint 3
+-----------------------------------
+- Secure deletion (sfm delete, encrypt --shred).
+- Hardened keystore loading (O_NOFOLLOW, owner and permission checks, KDF
+  upper bounds against DoS) and audit records with outcome, session, user
+  and source address.
+- Final review fixes:
+  * SecureBuffer now adopts the master-key bytearray instead of copying it,
+    so no unwiped copy of the key is left in memory.
+  * `sfm init` can no longer replace a keystore that appears between the
+    existence check and the write (atomic no-overwrite publish).
+  * An existing audit log must be a regular file owned by the user; its
+    mode is reset to 0600.
+  * Five regression tests for the above (92 tests in total).
+- Dependency upgrade: cryptography 46.0.7 -> 50.0.2 (pip-audit advisories).
+- Final report, user manual, test results document, architecture diagram.
+
+
+6. Checkpoint history (git log)
+-------------------------------
+Checkpoint 1   2026-09-25   f55cfde  design and initial implementation
+Checkpoint 2   2026-10-14   27c154e  input validation, CLI hardening, progress note
+Checkpoint 3   2026-10-14   26402fc  secure memory, logging, access control, tests, draft report
+Final          2026-11-26   c649922, d0704a8, 73e8680 and the final-review commit
+
+
+7. Known limitations (report 4.4)
+---------------------------------
+- Python cannot guarantee erasure of secrets from memory (immutable bytes/str,
+  copies inside libraries); keys are wiped and mlocked on a best-effort basis.
+- Overwriting cannot reach old copies on SSDs, copy-on-write file systems or
+  snapshots.
+- File names, sizes and timestamps are not hidden.
+- The audit log can be edited by the user who owns it.

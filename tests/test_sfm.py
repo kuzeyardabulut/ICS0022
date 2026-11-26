@@ -213,8 +213,8 @@ def test_verify_nonexistent_rejected(env):
 
 
 def test_info_nonexistent_rejected(env):
-    _, answers = env
-    assert main(["info", str(Path("/tmp/no-such.sfm"))]) == 1
+    tmp, answers = env
+    assert main(["info", str(tmp / "no-such.sfm")]) == 1
 
 
 def test_path_traversal_dot_dot(env):
@@ -252,21 +252,52 @@ def test_wipe_zeroes_bytearray():
     assert key == bytearray(32)
 
 
-def test_keys_wiped_after_encrypt(env):
-    """After encrypt, the master key should have been wiped via SecureBuffer."""
+def _track_secure_buffers(monkeypatch):
+    """Record every SecureBuffer the CLI creates, so tests can inspect it afterwards."""
+    created = []
+    real_init = SecureBuffer.__init__
+
+    def spy_init(self, data):
+        real_init(self, data)
+        created.append(self)
+
+    monkeypatch.setattr(SecureBuffer, "__init__", spy_init)
+    return created
+
+
+def test_keys_wiped_after_encrypt(env, monkeypatch):
+    """After encrypt, the master key buffer has been zeroed by SecureBuffer."""
+    tmp, answers = env
+    init(answers)
+    (tmp / "a.txt").write_text("x")
+    created = _track_secure_buffers(monkeypatch)
+    assert encrypt(answers, tmp / "a.txt") == 0
+    assert len(created) == 1
+    assert len(created[0].buf) == crypto.KEY_SIZE
+    assert bytes(created[0].buf) == bytes(crypto.KEY_SIZE)
+
+
+def test_keys_wiped_after_decrypt(env, monkeypatch):
     tmp, answers = env
     init(answers)
     (tmp / "a.txt").write_text("x")
     encrypt(answers, tmp / "a.txt")
-    # If we got here without error, the SecureBuffer __exit__ ran
+    created = _track_secure_buffers(monkeypatch)
+    assert decrypt(answers, tmp / "a.txt.sfm", "-o", str(tmp / "out.txt")) == 0
+    assert created and all(bytes(sb.buf) == bytes(crypto.KEY_SIZE) for sb in created)
 
 
-def test_keys_wiped_after_decrypt(env):
+def test_keys_wiped_even_when_operation_fails(env, monkeypatch):
     tmp, answers = env
     init(answers)
     (tmp / "a.txt").write_text("x")
     encrypt(answers, tmp / "a.txt")
-    decrypt(answers, tmp / "a.txt.sfm", "-o", str(tmp / "out.txt"))
+    b = bytearray((tmp / "a.txt.sfm").read_bytes())
+    b[-1] ^= 1
+    (tmp / "a.txt.sfm").write_bytes(bytes(b))
+    created = _track_secure_buffers(monkeypatch)
+    assert decrypt(answers, tmp / "a.txt.sfm", "-o", str(tmp / "out.txt")) == 1
+    assert created and all(bytes(sb.buf) == bytes(crypto.KEY_SIZE) for sb in created)
 
 
 # --- structured logging ---
@@ -277,8 +308,8 @@ def test_audit_log_created_on_init(env):
     log_path = tmp / "home" / "audit.log"
     assert log_path.exists()
     lines = log_path.read_text().splitlines()
-    events = [json.loads(line)["event"] for line in lines]
-    assert "keystore_created" in events
+    events = [(e["event"], e["outcome"]) for e in map(json.loads, lines)]
+    assert ("init", "success") in events
 
 
 def test_audit_log_records_encrypt_decrypt(env):
@@ -289,11 +320,11 @@ def test_audit_log_records_encrypt_decrypt(env):
     decrypt(answers, tmp / "a.txt.sfm", "-o", str(tmp / "out.txt"))
     log_path = tmp / "home" / "audit.log"
     lines = log_path.read_text().splitlines()
-    events = [json.loads(line)["event"] for line in lines]
-    assert "encrypt_start" in events
-    assert "encrypt_done" in events
-    assert "decrypt_start" in events
-    assert "decrypt_done" in events
+    events = [(e["event"], e["outcome"]) for e in map(json.loads, lines)]
+    assert ("encrypt", "start") in events
+    assert ("encrypt", "success") in events
+    assert ("decrypt", "start") in events
+    assert ("decrypt", "success") in events
 
 
 def test_audit_log_records_auth_failure(env):
@@ -304,8 +335,9 @@ def test_audit_log_records_auth_failure(env):
     decrypt(answers, tmp / "a.txt.sfm", "-o", str(tmp / "o"), pw="wrong-password!!")
     log_path = tmp / "home" / "audit.log"
     lines = log_path.read_text().splitlines()
-    events = [json.loads(line)["event"] for line in lines]
-    assert "auth_failed" in events
+    events = [(e["event"], e["outcome"]) for e in map(json.loads, lines)]
+    assert ("auth", "failure") in events
+    assert ("decrypt", "failure") in events
 
 
 def test_audit_log_contains_no_secrets(env):

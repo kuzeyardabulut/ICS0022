@@ -7,6 +7,7 @@ Low-level cryptographic primitives. All crypto goes through this module.
 """
 import ctypes
 import os
+import time
 
 from argon2.low_level import Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
@@ -18,6 +19,9 @@ TAG_SIZE = 16
 
 DEFAULT_KDF = {"t": 3, "m": 65536, "p": 4}      # m in KiB -> 64 MiB
 MIN_KDF = {"t": 2, "m": 19456, "p": 1}          # OWASP minimum for Argon2id
+MAX_KDF = {"t": 64, "m": 2 * 1024 * 1024, "p": 64}  # refuse absurd costs (DoS via edited keystore)
+
+AUTH_FAILURE_DELAY = 1.0   # seconds; slows down online guessing through the CLI
 
 try:
     _libc = ctypes.CDLL("libc.so.6", use_errno=True)
@@ -47,10 +51,14 @@ def _unlock_memory(buf: bytearray) -> None:
 
 class SecureBuffer:
     """Context manager that holds key material in a bytearray, mlocks it,
-    and wipes + munlocks on exit."""
+    and wipes + munlocks on exit.
+
+    A bytearray passed in is adopted, not copied, so no second, unwiped copy
+    of the key is left behind. Immutable bytes have to be copied (they cannot
+    be wiped anyway)."""
 
     def __init__(self, data: bytes | bytearray):
-        self._buf = bytearray(data)
+        self._buf = data if isinstance(data, bytearray) else bytearray(data)
         _lock_memory(self._buf)
 
     @property
@@ -87,6 +95,10 @@ def open_(key, nonce: bytes, ciphertext: bytes, aad: bytes) -> bytes:
     return AESGCM(bytes(key)).decrypt(nonce, ciphertext, aad)
 
 
+def auth_failure_delay() -> None:
+    time.sleep(AUTH_FAILURE_DELAY)
+
+
 def wipe(buf: bytearray) -> None:
     """Best-effort zeroing of key material (see README: Python limitations)."""
     for i in range(len(buf)):
@@ -94,4 +106,5 @@ def wipe(buf: bytearray) -> None:
 
 
 __all__ = ["InvalidTag", "derive_kek", "seal", "open_", "wipe", "random_bytes",
-           "SecureBuffer", "KEY_SIZE", "NONCE_SIZE", "TAG_SIZE", "DEFAULT_KDF", "MIN_KDF"]
+           "SecureBuffer", "auth_failure_delay", "KEY_SIZE", "NONCE_SIZE", "TAG_SIZE",
+           "DEFAULT_KDF", "MIN_KDF", "MAX_KDF", "AUTH_FAILURE_DELAY"]
